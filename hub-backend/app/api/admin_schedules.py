@@ -51,6 +51,12 @@ async def save_automation_templates(
     user: User = Depends(require_perm("task.dispatch")),
     session: AsyncSession = Depends(get_session),
 ):
+    # The catalog is one global AppSetting applied by employees company-wide, so
+    # dispatch alone cannot authorize a write: a department dispatcher would
+    # inject instructions into every other department. Reads stay open below.
+    if not getattr(user, "is_super", False):
+        raise HTTPException(status_code=403, detail="自动化模板为全公司共享资产，仅平台管理员可修改",
+                            headers={"X-Error-Code": "automation.templates.platform_write_forbidden"})
     from ..services import automation_templates
     from ..services import template_catalog_revision
     if not isinstance(body.get("revision"), str) or not body["revision"]:

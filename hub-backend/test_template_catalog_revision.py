@@ -1,5 +1,6 @@
 """Stale catalogs cannot replace committed administrator changes."""
 import os
+import types
 import unittest
 
 os.environ.setdefault("AUTH_SECRET", "synthetic-template-revision-test-secret")
@@ -17,6 +18,9 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         async with self.engine.begin() as connection:
             await connection.run_sync(AppSetting.__table__.create)
         self.sessions = async_sessionmaker(self.engine)
+        # Template catalog writes are restricted to platform administrators.
+        self.platform = types.SimpleNamespace(is_super=True, id="platform",
+                                              display_name="Platform", username="platform")
 
     async def asyncTearDown(self):
         await self.engine.dispose()
@@ -55,12 +59,12 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         async with self.sessions() as db:
             initial = await list_automation_templates(user=None, session=db)
             with self.assertRaises(HTTPException) as missing:
-                await save_automation_templates(body={"items": []}, user=None, session=db)
+                await save_automation_templates(body={"items": []}, user=self.platform, session=db)
             self.assertEqual(missing.exception.status_code, 428)
             with patch("app.services.audit.log", new=AsyncMock()):
-                saved = await save_automation_templates(body={"items": [{"id": "first", "name": "First"}], "revision": initial["revision"]}, user=None, session=db)
+                saved = await save_automation_templates(body={"items": [{"id": "first", "name": "First"}], "revision": initial["revision"]}, user=self.platform, session=db)
                 with self.assertRaises(HTTPException) as stale:
-                    await save_automation_templates(body={"items": [], "revision": initial["revision"]}, user=None, session=db)
+                    await save_automation_templates(body={"items": [], "revision": initial["revision"]}, user=self.platform, session=db)
             self.assertEqual(stale.exception.status_code, 409)
             current = await list_automation_templates(user=None, session=db)
             self.assertEqual(current, saved)
@@ -73,18 +77,18 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
             async with self.sessions() as db:
                 initial = await list_automation_templates(user=None, session=db)
                 template = {"id": "campaign", "name": "Campaign", "startDate": "2030-12-01", "endDate": "2030-12-31"}
-                saved = await save_automation_templates(body={"items": [template], "revision": initial["revision"]}, user=None, session=db)
+                saved = await save_automation_templates(body={"items": [template], "revision": initial["revision"]}, user=self.platform, session=db)
                 extended = {**saved["items"][0], "endDate": "2031-01-31"}
                 with self.assertRaises(HTTPException) as stale:
-                    await save_automation_templates(body={"items": [extended], "revision": initial["revision"]}, user=None, session=db)
+                    await save_automation_templates(body={"items": [extended], "revision": initial["revision"]}, user=self.platform, session=db)
                 self.assertEqual(stale.exception.status_code, 409)
                 current = await list_automation_templates(user=None, session=db)
                 self.assertEqual(current, saved)
-                updated = await save_automation_templates(body={"items": [extended], "revision": current["revision"]}, user=None, session=db)
+                updated = await save_automation_templates(body={"items": [extended], "revision": current["revision"]}, user=self.platform, session=db)
                 self.assertEqual(updated["items"][0]["startDate"], "2030-12-01")
                 self.assertEqual(updated["items"][0]["endDate"], "2031-01-31")
                 with self.assertRaises(HTTPException) as invalid:
-                    await save_automation_templates(body={"items": [{**extended, "endDate": "2030-11-30"}], "revision": updated["revision"]}, user=None, session=db)
+                    await save_automation_templates(body={"items": [{**extended, "endDate": "2030-11-30"}], "revision": updated["revision"]}, user=self.platform, session=db)
                 self.assertEqual(invalid.exception.status_code, 400)
                 self.assertEqual(await list_automation_templates(user=None, session=db), updated)
 
